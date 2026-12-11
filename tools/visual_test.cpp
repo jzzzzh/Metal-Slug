@@ -23,6 +23,8 @@ static void resetScene(int round = 0, bool endless = false)
     g_game.player.hp = 100;
     g_game.phase = PH_PLAY;
     g_game.mouseValid = false;
+    // 直接调 drawWorld / drawEndScreen 时，画布才是逻辑视图尺寸
+    SetWorkingImage(&g_game.canvas);
 }
 
 // Compare opaque pixels of the actual drawWorld output, independently of the
@@ -59,7 +61,7 @@ static void testSoldierRendering()
             {
                 g_game.enemies[0].anim = frame;
                 g_game.drawWorld(0, 0);
-                CHECK(matchesSprite(g_assets.enemy[kind][frame], 640, g_game.groundY, right),
+                CHECK(matchesSprite(g_assets.enemy[kind][frame], 640, g_game.groundY - g_game.viewTop, right),
                       "soldier idle/attack pixels face the player");
             }
         }
@@ -72,7 +74,8 @@ static void testWeaponRendering()
         resetScene();
         g_game.spawnBullet(BLK_ENEMY_ROCKET, 600.f, 500.f, right ? 200.f : -200.f, 0.f, 3, false);
         g_game.drawWorld(0, 0);
-        CHECK(matchesSprite(g_assets.bulletEnemyRocket, 600, 500, right), "rocket nose follows velocity");
+        CHECK(matchesSprite(g_assets.bulletEnemyRocket, 600, 500 - g_game.viewTop, right),
+              "rocket nose follows velocity");
     }
     for (int weapon : {WP_RIFLE, WP_CANNON})
         for (bool inPlane : {false, true})
@@ -85,7 +88,7 @@ static void testWeaponRendering()
                 g_game.player.faceRight = !right;
                 g_game.mouseValid = true;
                 g_game.mouseX = right ? 1000 : 200;
-                g_game.mouseY = g_game.groundY + 20;
+                g_game.mouseY = g_game.groundY + 20 - g_game.viewTop;
                 g_game.input.cur[VK_LBUTTON] = true;
                 g_game.input.cur[right ? VK_LEFT : VK_RIGHT] = true;
                 g_game.updatePlayer(0.f);
@@ -114,7 +117,7 @@ static void testWeaponRendering()
         g_game.player.inPlane = inPlane;
         g_game.mouseValid = true;
         g_game.mouseX = inPlane ? 680 : 640; // inside right half, behind right muzzle
-        g_game.mouseY = (int)g_game.player.y + 25;
+        g_game.mouseY = (int)g_game.player.y + 25 - g_game.viewTop;
         g_game.fireWeapon();
         CHECK(g_game.player.faceRight && g_game.bullets[0].vx >= 0.f,
               "aiming inside sprite cannot fire backwards out of a forward weapon");
@@ -178,8 +181,8 @@ static void testAircraftDamage()
         resetScene();
         g_game.player.inPlane = true;
         g_game.player.x = 600.f;
-        g_game.player.y = 300.f;
-        g_game.spawnBullet(kind, 670.f, 340.f, 0.f, 0.f, 10, false);
+        g_game.player.y = (float)(g_game.viewTop + 60);      // 机上活动范围现在限制在视图内
+        g_game.spawnBullet(kind, 670.f, g_game.player.y + 40.f, 0.f, 0.f, 10, false);
         g_game.updateBullets(0.f);
         CHECK(g_game.player.hp == 90, "enemy bullets/rockets/bombs damage occupied aircraft");
         CHECK(g_game.bullets.empty(), "aircraft absorbs projectile on contact");
@@ -189,7 +192,7 @@ static void testAircraftDamage()
     resetScene();
     g_game.player.inPlane = true;
     g_game.player.x = 600.f;
-    g_game.player.y = 300.f;
+    g_game.player.y = (float)(g_game.viewTop + 60);
     g_game.spawnEnemy(EK_RIFLEMAN, 900.f);
     g_game.enemies[0].fireTimer = 0;
     g_game.updateEnemies(0.f);
@@ -274,11 +277,12 @@ static void testPacingAndSupplies()
     resetScene();
     g_game.player.inPlane = true;
     g_game.player.x = 600.f;
-    g_game.player.y = 300.f;
+    const float startY = (float)(g_game.viewTop + 120);
+    g_game.player.y = startY;
     g_game.input.cur[VK_RIGHT] = true;
     g_game.input.cur[VK_UP] = true;
     g_game.updatePlayer(Cfg::DT);
-    const float dx = g_game.player.x - 600.f, dy = g_game.player.y - 300.f;
+    const float dx = g_game.player.x - 600.f, dy = g_game.player.y - startY;
     CHECK(dx * dx + dy * dy <= 4.61f * 4.61f, "diagonal aircraft movement has no speed bonus");
     resetScene();
     g_game.input.cur[VK_UP] = true;
@@ -339,7 +343,7 @@ static void testEndScreenTransparency()
         g_game.drawEndScreen();
         IMAGE& img = phase == PH_WIN ? g_assets.win : g_assets.fail;
         const int x = (g_game.screenW - img.getwidth()) / 2;
-        const int y = (g_game.screenH - img.getheight()) / 2 - 90;
+        const int y = (g_game.screenH - img.getheight()) / 2 - g_game.hudPx(90.f);
         const DWORD* src = GetImageBuffer(&img);
         bool checkedTransparent = false, checkedOpaque = false;
         for (int j = 0; j < img.getheight(); ++j)

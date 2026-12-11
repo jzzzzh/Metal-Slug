@@ -91,8 +91,9 @@ static void fightBoss(int frames)
         g_game.player.y = (float)g_game.groundY;
         g_game.player.hp = Cfg::PLAYER_MAX_HP;
         g_stubMouseHit = true;
-        g_stubMouseX = (int)(g_game.boss.x - g_game.cameraX) - 40;
-        g_stubMouseY = (int)g_game.boss.y + 60;     // 瞄准躯干
+        // 桩的鼠标是窗口坐标：先算出视图坐标，再乘回放大倍数
+        g_stubMouseX = ((int)(g_game.boss.x - g_game.cameraX) - 40) * g_game.viewScale;
+        g_stubMouseY = ((int)g_game.boss.y + 60 - g_game.viewTop) * g_game.viewScale;   // 瞄准躯干
         g_stubKeyState[VK_LBUTTON] = true;
         step(1);
     }
@@ -222,7 +223,6 @@ static void testObstacleBlocksBullets()
     e.atkTicks = 0;
     e.atkHit = true;
     e.flash = 0;
-    e.muzzle = 0;
     e.hurtCd = 0;
     g_game.enemies.push_back(e);
 
@@ -295,7 +295,6 @@ static void testHitboxStability()
     e.atkTicks = 0;
     e.atkHit = true;
     e.flash = 0;
-    e.muzzle = 0;
     e.hurtCd = 0;
     float el, et, er, eb;
     g_game.enemyBox(e, el, et, er, eb);
@@ -617,7 +616,7 @@ static void testReviewRegressions()
     float mx, my;
     g_game.muzzlePos(mx, my);
     g_game.mouseX = (int)(mx - g_game.cameraX + 200.f);
-    g_game.mouseY = (int)my;
+    g_game.mouseY = (int)my - g_game.viewTop;      // 鼠标存的是视图坐标，纵向要减掉视图上沿
     CHECK(fabsf_(g_game.aimAngle()) < 0.01f, "滚屏后屏幕右侧鼠标仍应向右瞄准");
     g_game.mouseValid = false;
 
@@ -672,7 +671,10 @@ int main()
     g_game.init();
     g_game.rng.seed(0x4D534C47u);   // 固定随机序列，让失败可以稳定复现
     CHECK(g_game.phase == PH_SPLASH, "初始应为标题闪屏");
-    CHECK(g_game.screenW == 1920 && g_game.screenH == 1080, "屏幕尺寸应正确");
+    CHECK(g_game.winW == 1920 && g_game.winH == 1080, "窗口尺寸应取自屏幕度量");
+    CHECK(g_game.viewScale == 2, "1080p 下逻辑视图应放大 2 倍");
+    CHECK(g_game.screenW == 960 && g_game.screenH == 540, "逻辑视图应为 960x540");
+    CHECK(g_game.groundY == 864, "世界地面高度应固定为 864，与窗口尺寸无关");
 
     printf("== 阶段 0b：标题闪屏 ==\n");
     step(120);
@@ -713,8 +715,8 @@ int main()
         if (i % 7 == 0)
         {
             g_stubMouseHit = true;
-            g_stubMouseX = 900 + (i * 13) % 900;
-            g_stubMouseY = 520 + (i * 7) % 280;
+            g_stubMouseX = (450 + (i * 13) % 450) * g_game.viewScale;
+            g_stubMouseY = (200 + (i * 7) % 200) * g_game.viewScale;
         }
         g_stubKeyState[VK_RIGHT] = (i % 200) < 120;
         g_stubKeyState[VK_LEFT]  = (i % 200) >= 150;

@@ -106,6 +106,9 @@ typedef char    WCHAR;
 #define VK_Y            0x59
 #define VK_Z            0x5A
 
+// ---- GDI 拉伸模式（StretchBlt 用）----
+#define COLORONCOLOR 3
+
 // ---- 系统度量 ----
 #define SM_CXSCREEN      0
 #define SM_CYSCREEN      1

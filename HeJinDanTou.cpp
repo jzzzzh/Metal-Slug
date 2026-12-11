@@ -124,6 +124,15 @@ namespace Cfg
     // ---- 关卡 ----
     const int   WAVE_INTERVAL_TICK = 70;   // 每波间隔
     const int   ENDLESS_MAX_ALIVE = 64;    // 无尽模式在场敌人的硬上限
+
+    // ---- 画面比例 ----
+    // 相机拉近：逻辑视图压到 540 高度左右，再整数倍放大回窗口。
+    // 世界坐标和全部数值保持 1080 高度下的原样，只是屏幕上能看到的范围变小。
+    const int   VIEW_BASE_H      = 540;   // 逻辑视图的目标高度（主角约占屏高 15%）
+    const int   WORLD_H          = 1080;  // 世界高度 = 背景原生高度，与屏幕分辨率无关
+    const float VIEW_GROUND_FRAC = 0.75f; // 地平线落在逻辑视图高度的 75% 处
+    const int   ENEMY_PLANE_Y    = 480;   // 敌机巡航高度（世界坐标）
+    const int   UI_FONT_H        = 24;    // HUD 字号（按 1080 高度设计）
 }
 
 // ============================================================================
@@ -255,7 +264,6 @@ struct Enemy
     int       atkTicks;
     bool      atkHit;      // 本次攻击是否已结算伤害
     int       flash;
-    int       muzzle;
     int       hurtCd;
 };
 
@@ -378,12 +386,10 @@ enum Phase { PH_SPLASH = 0, PH_MENU, PH_ROUND_SEL, PH_PLAY, PH_CLEAR, PH_WIN, PH
 
 struct LevelConfig
 {
-    int   background;
     int   enemyHpBonus;
     int   maxAlive;
     int   waveInterval;
     bool  hasBoss;
-    bool  hasPlane;
     int   obstacleCount;      // 场上障碍数量（第一关为 0，与原版一致）
     int   weight[EK_COUNT];   // 随机波的敌人权重
     int   opening[EK_COUNT];  // 开局固定编队
@@ -391,10 +397,10 @@ struct LevelConfig
 
 static const LevelConfig kLevel[3] =
 {
-    //            bg hp alive wave boss plane obst   权重[步枪 刀 火箭 手雷 敌机]      开局编队
-    { 0, 0, 6, 80, true, false, 0, { 5, 3, 2, 1, 0 }, { 1, 1, 1, 0, 0 } },
-    { 1, 1, 8, 70, true, true,  5, { 3, 2, 3, 4, 2 }, { 1, 0, 1, 2, 1 } },
-    { 2, 2, 9, 62, true, true,  6, { 4, 3, 3, 3, 4 }, { 1, 1, 1, 1, 2 } },
+    //        hp alive wave boss obst   权重[步枪 刀 火箭 手雷 敌机]      开局编队
+    { 0,  6, 80, true, 0, { 5, 3, 2, 1, 0 }, { 1, 1, 1, 0, 0 } },
+    { 1,  8, 70, true, 5, { 3, 2, 3, 4, 2 }, { 1, 0, 1, 2, 1 } },
+    { 2,  9, 62, true, 6, { 4, 3, 3, 3, 4 }, { 1, 1, 1, 1, 2 } },
 };
 
 // 无尽模式：敌人构成与关卡无关，各类型均衡
@@ -404,8 +410,14 @@ static const int kEndlessOpening[EK_COUNT] = { 1, 1, 1, 1, 1 };
 struct Game
 {
     // ---- 屏幕 ----
-    int   screenW, screenH;
-    int   groundY;
+    int   winW, winH;        // 实际窗口尺寸
+    int   screenW, screenH;  // 逻辑视图尺寸：世界按 1:1 画进来，再整数倍放大到窗口
+    int   viewScale;         // 窗口 / 视图 的整数放大倍数
+    int   viewTop;           // 视图上沿对应的世界 y
+    float hudScale;          // HUD 按 1080 高度设计，按视图高度等比缩放
+    int   fontH;             // 画布里实际使用的字号
+    int   groundY;           // 世界坐标里的地面高度（与屏幕分辨率无关）
+    IMAGE canvas;            // 离屏画布，尺寸 = 逻辑视图
 
     // ---- 状态机 ----
     Phase phase;
@@ -413,7 +425,6 @@ struct Game
     int   menuSel;
     int   roundSel;
     int   frameClock;        // 逻辑帧计数
-    float elapsed;
     float splashTime;        // 标题闪屏计时
 
     // ---- 世界 ----
@@ -454,8 +465,11 @@ struct Game
     void init();
     void loadAssets();
     void loadOne(IMAGE* dst, const TCHAR* path, int w = 0, int h = 0, bool resize = false);
+    void loadUi(IMAGE* dst, const TCHAR* path);
     void loadSeries(IMAGE* dst, int count, const TCHAR* fmt, int first);
     void computeScreen();
+    int   hudPx(float v) const;
+    void  blitCanvas();
     void resetRound(int roundIndex, bool endless);
     void spawnWave();
     void spawnOpeningWave();
@@ -496,7 +510,6 @@ struct Game
     bool  boxHit(float ax, float ay, float aw, float ah, float bx, float by, float bw, float bh) const;
     void  playerBox(float px, float py, float& l, float& t, float& r, float& b) const;
     void  enemyBox(const Enemy& e, float& l, float& t, float& r, float& b) const;
-    void  enemyBoxAt(const Enemy& e, float x, float& l, float& t, float& r, float& b) const;
     void  bossAttackBox(float& l, float& t, float& r, float& b) const;
     bool  boxBlockedByObstacle(float l, float t, float r, float b) const;
     bool  playerBlocked(float px, float py) const;
@@ -520,12 +533,36 @@ static Game g_game;
 
 void Game::computeScreen()
 {
-    screenW = GetSystemMetrics(SM_CXFULLSCREEN);
-    screenH = GetSystemMetrics(SM_CYFULLSCREEN);
-    if (screenW <= 0) screenW = 1920;
-    if (screenH <= 0) screenH = 1080;
-    groundY = (int)(0.80f * screenH);
+    winW = GetSystemMetrics(SM_CXFULLSCREEN);
+    winH = GetSystemMetrics(SM_CYFULLSCREEN);
+    if (winW <= 0) winW = 1920;
+    if (winH <= 0) winH = 1080;
+
+    // 相机拉近：逻辑视图压到 540 高度左右，再整数倍放大回窗口。
+    // 整数倍是硬要求 —— 非整数倍会把像素画拉出半像素的糊边。
+    viewScale = winH / Cfg::VIEW_BASE_H;
+    if (viewScale < 1) viewScale = 1;
+    screenW = winW / viewScale;
+    screenH = winH / viewScale;
+    if (screenW < 320) screenW = 320;
+    if (screenH < 240) screenH = 240;
+    // 窗口尺寸取整到整数倍，放大后不会留黑边
+    winW = screenW * viewScale;
+    winH = screenH * viewScale;
+
+    // 世界高度固定为 1080：地平线对齐到视图的 75% 处，
+    // 这样脚下留得出 HUD 的空间，跳到最高点也不会飞出视图。
+    groundY = (int)(0.80f * (float)Cfg::WORLD_H);
+    viewTop = groundY - (int)(Cfg::VIEW_GROUND_FRAC * (float)screenH);
+
+    hudScale = (float)screenH / (float)Cfg::WORLD_H;
+    fontH = hudPx((float)Cfg::UI_FONT_H);
+    if (fontH < 12) fontH = 12;
+
+    Resize(&canvas, screenW, screenH);
 }
+
+int Game::hudPx(float v) const { return (int)(v * hudScale + 0.5f); }
 
 // 素材加载：EasyX 的 loadimage 失败时不会崩溃，只会让 IMAGE 宽高为 0，
 // 表现出来就是"某块东西凭空消失"。这里统一记录并打印出来。
@@ -557,6 +594,19 @@ void Game::loadOne(IMAGE* dst, const TCHAR* path, int w, int h, bool resize)
     }
 }
 
+// UI 图标按 HUD 比例加载：先量出原生尺寸，再按比例重载一次。
+// 菜单和结算用的图标是整屏 UI，不跟世界比例走。
+void Game::loadUi(IMAGE* dst, const TCHAR* path)
+{
+    loadOne(dst, path);
+    if (dst->getwidth() <= 0 || dst->getheight() <= 0)
+        return;
+    const int w = hudPx((float)dst->getwidth());
+    const int h = hudPx((float)dst->getheight());
+    if (w > 0 && h > 0 && (w != dst->getwidth() || h != dst->getheight()))
+        loadOne(dst, path, w, h, true);
+}
+
 void Game::loadSeries(IMAGE* dst, int count, const TCHAR* fmt, int first)
 {
     TCHAR path[MAX_PATH];
@@ -573,14 +623,15 @@ void Game::loadSeries(IMAGE* dst, int count, const TCHAR* fmt, int first)
 
 void Game::loadAssets()
 {
-    // 背景
+    // 背景：按世界比例加载（高度固定 WORLD_H），与屏幕分辨率无关。
+    // 关卡 2/3/无尽的素材本身很小，会被放大约 4.8 倍，模糊问题留到 P4 处理。
     for (int i = 0; i < 4; ++i)
     {
         const TCHAR* name[4] = { _T("background1.png"), _T("background2.png"),
                                  _T("background3.png"), _T("bk4.png") };
-        int w = kBgNativeW[i] * screenH / kBgNativeH[i];
+        int w = kBgNativeW[i] * Cfg::WORLD_H / kBgNativeH[i];
         if (w < screenW) w = screenW;
-        loadOne(&g_assets.bg[i], name[i], w, screenH, true);
+        loadOne(&g_assets.bg[i], name[i], w, Cfg::WORLD_H, true);
         if (i == 2)
         {
             // 第三关原图的紫红色是天空底色键，显示时应替换为白色。
@@ -655,16 +706,16 @@ void Game::loadAssets()
     loadOne(&g_assets.barrel,           _T("tong.png"));
     loadOne(&g_assets.barrelBroken,     _T("potong.png"));
     loadOne(&g_assets.sandbag,          _T("shadai.png"));
-    loadOne(&g_assets.win,              _T("win.png"));
+    loadUi(&g_assets.win,               _T("win.png"));
     loadOne(&g_assets.splash,            _T("firstImg.jpg"), screenW, screenH, true);
-    loadOne(&g_assets.fail,             _T("fail.png"));
+    loadUi(&g_assets.fail,              _T("fail.png"));
     loadOne(&g_assets.menu,             _T("menu.png"), screenW, screenH, true);
-    loadOne(&g_assets.modeNormal,       _T("putong.png"));
-    loadOne(&g_assets.modeEndless,      _T("wujing.png"));
-    loadOne(&g_assets.select,           _T("select.png"));
-    loadOne(&g_assets.roundBadge[0],    _T("round1.png"));
-    loadOne(&g_assets.roundBadge[1],    _T("round2.png"));
-    loadOne(&g_assets.roundBadge[2],    _T("round3.png"));
+    loadUi(&g_assets.modeNormal,        _T("putong.png"));
+    loadUi(&g_assets.modeEndless,       _T("wujing.png"));
+    loadUi(&g_assets.select,            _T("select.png"));
+    loadUi(&g_assets.roundBadge[0],     _T("round1.png"));
+    loadUi(&g_assets.roundBadge[1],     _T("round2.png"));
+    loadUi(&g_assets.roundBadge[2],     _T("round3.png"));
 
     // 素材自检：把结果打印出来，避免"素材没找到但画面上什么都没有"这种哑错误
     printf("[资源] 缺失素材 %d 个\n", missingAssets);
@@ -680,8 +731,8 @@ void Game::resetRound(int roundIndex, bool endlessMode)
     // 关卡索引在这里统一，避免后续用 round 读配置时和 roundIndex 不一致
     if (!endless)
         round = roundIndex;
-    const float bgScale = (float)screenH / (float)kBgNativeH[level];
-    levelWidth = (float)kBgNativeW[level] * bgScale;
+    // 关卡宽度按世界比例算，和背景贴图保持一致
+    levelWidth = (float)(kBgNativeW[level] * Cfg::WORLD_H / kBgNativeH[level]);
     if (levelWidth < (float)screenW + 800.f)
         levelWidth = (float)screenW + 800.f;
 
@@ -696,7 +747,6 @@ void Game::resetRound(int roundIndex, bool endlessMode)
     waveTimer = 40;
     nextBossWave = Cfg::BOSS_WAVE_INTERVAL;
     bossCount = 0;              // F4：Boss 计数按轮重置，避免跨轮/跨模式泄漏
-    elapsed = 0.f;
 
     // 表现状态同样要清干净，别把上一轮的残影带进新一关
     toast.active = false;
@@ -826,7 +876,7 @@ void Game::spawnEnemy(EnemyKind kind, float x)
     e.kind = kind;
     e.alive = true;
     e.x = x;
-    e.y = (float)(kind == EK_PLANE ? (int)(0.18f * screenH) : groundY);
+    e.y = (float)(kind == EK_PLANE ? Cfg::ENEMY_PLANE_Y : groundY);
     e.vx = (kind == EK_PLANE) ? -130.f : 0.f;   // 敌机向左横穿
     e.maxHp = kEnemySpec[kind].hp + enemyHpScale;
     e.hp = e.maxHp;
@@ -836,7 +886,6 @@ void Game::spawnEnemy(EnemyKind kind, float x)
     e.atkTicks = 0;
     e.atkHit = true;
     e.flash = 0;
-    e.muzzle = 0;
     e.hurtCd = 0;
     enemies.push_back(e);
 }
@@ -956,20 +1005,15 @@ void Game::playerBox(float px, float py, float& l, float& t, float& r, float& b)
     b = py + Cfg::PLAYER_HIT_H - Cfg::FOOT_OVERLAP + fh * 0.45f;
 }
 
-void Game::enemyBoxAt(const Enemy& e, float x, float& l, float& t, float& r, float& b) const
+void Game::enemyBox(const Enemy& e, float& l, float& t, float& r, float& b) const
 {
     const IMAGE& img = g_assets.enemy[e.kind][0];
     const float w = (float)img.getwidth();
     const float h = (float)img.getheight();
-    l = x + w * 0.22f;
-    r = x + w * 0.78f;
+    l = e.x + w * 0.22f;
+    r = e.x + w * 0.78f;
     t = e.y + h * 0.20f;
     b = e.y + h * 0.92f;
-}
-
-void Game::enemyBox(const Enemy& e, float& l, float& t, float& r, float& b) const
-{
-    enemyBoxAt(e, e.x, l, t, r, b);
 }
 
 bool Game::boxHit(float ax, float ay, float aw, float ah, float bx, float by, float bw, float bh) const
@@ -1114,7 +1158,7 @@ float Game::aimAngle() const
     // 鼠标落在身体与枪口之间时，不允许子弹从向右的枪口反向飞出。
     const float rawDx = (float)mouseX + cameraX - mx;
     const float dx = player.faceRight ? max(1.f, rawDx) : min(-1.f, rawDx);
-    const float dy = (float)mouseY - my;
+    const float dy = (float)(mouseY + viewTop) - my;   // 鼠标是视图坐标，纵向要换回世界坐标
     if (dx * dx + dy * dy < 1.f)
         return player.faceRight ? 0.f : PI_F;
     return (float)atan2(dy, dx);
@@ -1183,8 +1227,9 @@ void Game::update()
     while (MouseHit())
     {
         MOUSEMSG m = GetMouseMsg();
-        mouseX = m.x;
-        mouseY = m.y;
+        // 鼠标是窗口坐标，换算到逻辑视图
+        mouseX = m.x / viewScale;
+        mouseY = m.y / viewScale;
         mouseValid = true;
     }
 
@@ -1298,7 +1343,6 @@ void Game::updateRoundSelect()
 void Game::updatePlay()
 {
     const float dt = Cfg::DT;
-    elapsed += dt;
 
     // 关卡已完成：等待确认进入下一关
     if (phase == PH_CLEAR)
@@ -1440,7 +1484,7 @@ void Game::updatePlayer(float dt)
 
         p.x = clampf(p.x, cameraX + 40.f, cameraX + (float)screenW - 40.f);
         p.x = clampf(p.x, 60.f, levelWidth - 60.f);
-        p.y = clampf(p.y, 40.f, (float)groundY - 60.f);
+        p.y = clampf(p.y, (float)(viewTop + 20), (float)groundY - 60.f);   // 别飞出视图上沿
         plane.x = p.x;
         plane.y = p.y;
 
@@ -1539,7 +1583,6 @@ void Game::updateEnemies(float dt)
         if (!e.alive) continue;
 
         if (e.flash > 0) e.flash--;
-        if (e.muzzle > 0) e.muzzle--;
         if (e.hurtCd > 0) e.hurtCd--;
 
         const EnemySpec& sp = kEnemySpec[e.kind];
@@ -1588,7 +1631,6 @@ void Game::updateEnemies(float dt)
         {
             e.fireTimer = sp.fireInterval;
             e.atkTicks = sp.atkTicks;
-            e.muzzle = 8;
             const float spriteW = (float)g_assets.enemy[e.kind][sp.atkStart].getwidth();
             const float mx = e.x + (e.faceRight ? spriteW : 0.f);
             const float my = e.y + 34.f;
@@ -1668,7 +1710,7 @@ void Game::updateBullets(float dt)
         }
 
         if (b.age > b.maxAge ||
-            b.y > (float)screenH + 300.f || b.y < -500.f ||
+            b.y > (float)groundY + 300.f || b.y < (float)viewTop - 500.f ||
             b.x < cameraX - 600.f || b.x > cameraX + (float)screenW + 600.f)
         {
             b.alive = false;
@@ -2053,9 +2095,12 @@ void Game::draw()
     const int sx = (int)shakeX;
     const int sy = (int)shakeY;
 
+    // 世界和 HUD 先画进逻辑视图尺寸的离屏画布，再整数倍放大到窗口。
+    // 这样角色贴图不会随着屏幕分辨率变大而越来越小。
+    SetWorkingImage(&canvas);
     cleardevice();
     setbkmode(TRANSPARENT);
-    settextstyle(24, 0, _T("Microsoft YaHei"));
+    settextstyle(fontH, 0, _T("Microsoft YaHei"));
     settextcolor(RGB(255, 255, 255));
 
     switch (phase)
@@ -2071,19 +2116,31 @@ void Game::draw()
         drawToast();
         if (phase == PH_CLEAR)
         {
-            const int x = (screenW - 680) / 2, y = (int)(screenH * 0.30f);
+            const int x = (screenW - hudPx(680.f)) / 2, y = (int)(screenH * 0.30f);
             setfillcolor(RGB(20, 24, 32));
-            fillrectangle(x - 20, y - 20, x + 700, y + 90);
+            fillrectangle(x - hudPx(20.f), y - hudPx(20.f), x + hudPx(700.f), y + hudPx(90.f));
             settextcolor(RGB(255, 255, 255));
             outtextxy(x, y, _T("人质已获救！关卡完成"));
-            outtextxy(x, y + 36, _T("按 E / 回车 / 空格 继续，ESC 返回选关"));
+            outtextxy(x, y + hudPx(36.f), _T("按 E / 回车 / 空格 继续，ESC 返回选关"));
         }
         if (phase == PH_WIN || phase == PH_OVER)
             drawEndScreen();
         break;
     }
 
+    SetWorkingImage(NULL);
+    blitCanvas();
     FlushBatchDraw();
+}
+
+// 把离屏画布整数倍放大到窗口。COLORONCOLOR = 最近邻，
+// 像素画放大后保持颗粒，不会被插值糊成一片。
+void Game::blitCanvas()
+{
+    HDC dst = GetImageHDC();
+    HDC src = GetImageHDC(&canvas);
+    SetStretchBltMode(dst, COLORONCOLOR);
+    StretchBlt(dst, 0, 0, winW, winH, src, 0, 0, screenW, screenH, SRCCOPY);
 }
 
 void Game::drawMenu()
@@ -2093,9 +2150,9 @@ void Game::drawMenu()
     putimagePng((int)(screenW * 0.60f), (int)(screenH * 0.50f), &g_assets.modeEndless);
 
     const int selX = (menuSel == 0)
-        ? (int)(screenW * 0.40f) + 30
-        : (int)(screenW * 0.60f) + 30;
-    putimagePng(selX, (int)(screenH * 0.50f) - 50, &g_assets.select);
+        ? (int)(screenW * 0.40f) + hudPx(30.f)
+        : (int)(screenW * 0.60f) + hudPx(30.f);
+    putimagePng(selX, (int)(screenH * 0.50f) - hudPx(50.f), &g_assets.select);
 
     outtextxy((int)(screenW * 0.03f), (int)(screenH * 0.88f), _T("空格 切换模式    回车 确认"));
     outtextxy((int)(screenW * 0.03f), (int)(screenH * 0.92f), _T("WASD 移动   鼠标瞄准   左键射击   E 交互"));
@@ -2105,13 +2162,13 @@ void Game::drawRoundSelect()
 {
     putimage(0, 0, &g_assets.menu);
     putimagePng((int)(screenW * 0.40f), (int)(screenH * 0.50f), &g_assets.modeNormal);
-    putimagePng((int)(screenW * 0.40f) + 30, (int)(screenH * 0.50f) - 50, &g_assets.select);
+    putimagePng((int)(screenW * 0.40f) + hudPx(30.f), (int)(screenH * 0.50f) - hudPx(50.f), &g_assets.select);
 
     for (int i = 0; i < 3; ++i)
         putimagePng((int)((0.30f + 0.20f * i) * screenW), (int)(screenH * 0.70f), &g_assets.roundBadge[i]);
 
-    const int selX = (int)((0.30f + 0.20f * roundSel) * screenW) + 30;
-    putimagePng(selX, (int)(screenH * 0.70f) - 50, &g_assets.select);
+    const int selX = (int)((0.30f + 0.20f * roundSel) * screenW) + hudPx(30.f);
+    putimagePng(selX, (int)(screenH * 0.70f) - hudPx(50.f), &g_assets.select);
 
     outtextxy((int)(screenW * 0.03f), (int)(screenH * 0.88f), _T("空格 切换关卡    回车 开始    ESC 返回"));
 }
@@ -2119,6 +2176,9 @@ void Game::drawRoundSelect()
 void Game::drawWorld(int sx, int sy)
 {
     const int camX = (int)cameraX;
+
+    // 相机只横向跟随；纵向把世界坐标整体平移到逻辑视图里
+    sy -= viewTop;
 
     // ---- 背景 ----
     putimage(sx - camX, sy, &g_assets.bg[level]);
@@ -2343,11 +2403,11 @@ void Game::drawHud()
 {
     TCHAR buf[64];
 
-    // ---- 血条 ----
-    const int barX = 26, barY = 24, barW = 300, barH = 20;
+    // HUD 的几何按 1080 高度的视图设计，逻辑视图变小后整体等比缩放
+    const int barX = hudPx(26.f), barY = hudPx(24.f), barW = hudPx(300.f), barH = hudPx(20.f);
     setlinecolor(RGB(0, 0, 0));
     setfillcolor(RGB(18, 18, 18));
-    fillrectangle(barX - 3, barY - 3, barX + barW + 3, barY + barH + 3);
+    fillrectangle(barX - hudPx(3.f), barY - hudPx(3.f), barX + barW + hudPx(3.f), barY + barH + hudPx(3.f));
 
     const int hp = clampi(player.hp, 0, Cfg::PLAYER_MAX_HP);
     setfillcolor(hp > 40 ? RGB(40, 200, 90) : (hp > 15 ? RGB(240, 200, 40) : RGB(230, 60, 50)));
@@ -2361,39 +2421,40 @@ void Game::drawHud()
     }
 
     tsprintf(buf, 64, _T("HP %d / %d"), hp, Cfg::PLAYER_MAX_HP);
-    outtextxy(barX, barY + barH + 8, buf);
+    outtextxy(barX, barY + barH + hudPx(8.f), buf);
 
     // ---- 武器 ----
     if (player.weapon == WP_CANNON)
         tsprintf(buf, 64, _T("武器 炮台   弹药 %d"), player.cannonAmmo);
     else
         tsprintf(buf, 64, _T("武器 步枪   弹药 无穷"));
-    outtextxy(barX, barY + barH + 32, buf);
+    outtextxy(barX, barY + barH + hudPx(32.f), buf);
 
     // ---- 右上角统计 ----
+    const int statX = screenW - hudPx(220.f);
     tsprintf(buf, 64, _T("分数 %d"), score);
-    outtextxy(screenW - 220, barY, buf);
+    outtextxy(statX, barY, buf);
     tsprintf(buf, 64, _T("击杀 %d"), kills);
-    outtextxy(screenW - 220, barY + 26, buf);
+    outtextxy(statX, barY + hudPx(26.f), buf);
     tsprintf(buf, 64, _T("波次 %d"), waveIndex);
-    outtextxy(screenW - 220, barY + 52, buf);
+    outtextxy(statX, barY + hudPx(52.f), buf);
     if (!endless)
         tsprintf(buf, 64, _T("第 %d 关"), round + 1);
     else
         tsprintf(buf, 64, _T("无尽模式  Boss %d"), bossCount);
-    outtextxy(screenW - 220, barY + 78, buf);
+    outtextxy(statX, barY + hudPx(78.f), buf);
 
     // ---- Boss 血条 ----
     if (boss.state != BSS_NONE && boss.state != BSS_DEAD && boss.maxHp > 0)
     {
-        const int bw = 560, bx = (screenW - bw) / 2, by = 46;
+        const int bw = hudPx(560.f), bx = (screenW - bw) / 2, by = hudPx(46.f);
         setlinecolor(RGB(0, 0, 0));
         setfillcolor(RGB(18, 18, 18));
-        fillrectangle(bx - 3, by - 3, bx + bw + 3, by + 18);
+        fillrectangle(bx - hudPx(3.f), by - hudPx(3.f), bx + bw + hudPx(3.f), by + hudPx(18.f));
         setfillcolor(boss.angry ? RGB(240, 90, 50) : RGB(200, 40, 50));
-        fillrectangle(bx, by, bx + (bw * clampi(boss.hp, 0, boss.maxHp)) / boss.maxHp, by + 15);
+        fillrectangle(bx, by, bx + (bw * clampi(boss.hp, 0, boss.maxHp)) / boss.maxHp, by + hudPx(15.f));
         settextcolor(RGB(255, 80, 80));
-        outtextxy(bx, by - 24, _T("BOSS"));
+        outtextxy(bx, by - hudPx(24.f), _T("BOSS"));
         settextcolor(RGB(255, 255, 255));
     }
 
@@ -2401,29 +2462,30 @@ void Game::drawHud()
     const TCHAR* objective = oldMan.active && !oldMan.freed ? _T("目标：靠近人质，按 E 解救")
         : (boss.state != BSS_NONE && boss.state != BSS_DEAD ? _T("目标：击败 BOSS，留意挥刀预备动作")
         : _T("目标：向右推进；每 10 次击杀获得补给"));
-    const int objectiveX = (screenW - 560) / 2;
+    const int objW = hudPx(560.f);
+    const int objectiveX = (screenW - objW) / 2;
     setfillcolor(RGB(20, 24, 32));
-    fillrectangle(objectiveX - 8, 112, objectiveX + 560, 148);
-    outtextxy(objectiveX, 116, objective);
+    fillrectangle(objectiveX - hudPx(8.f), hudPx(112.f), objectiveX + objW, hudPx(148.f));
+    outtextxy(objectiveX, hudPx(116.f), objective);
 
     // ---- 关卡进度条 ----
-    const int pW = screenW - 240, pX = 120, pY = screenH - 40;
+    const int pW = screenW - hudPx(240.f), pX = hudPx(120.f), pY = screenH - hudPx(40.f);
     setlinecolor(RGB(0, 0, 0));
     setfillcolor(RGB(18, 18, 18));
-    fillrectangle(pX - 3, pY - 3, pX + pW + 3, pY + 14);
+    fillrectangle(pX - hudPx(3.f), pY - hudPx(3.f), pX + pW + hudPx(3.f), pY + hudPx(14.f));
     setfillcolor(RGB(80, 140, 230));
     const float prog = clampf(player.x / (levelWidth > 1.f ? levelWidth : 1.f), 0.f, 1.f);
-    fillrectangle(pX, pY, pX + (int)(pW * prog), pY + 11);
+    fillrectangle(pX, pY, pX + (int)(pW * prog), pY + hudPx(11.f));
 
     // Boss 位置标记
     {
         const float bx = (boss.state != BSS_NONE) ? boss.x : levelWidth - 560.f;
         const int mx = pX + (int)(pW * clampf(bx / (levelWidth > 1.f ? levelWidth : 1.f), 0.f, 1.f));
         setfillcolor(RGB(240, 70, 70));
-        fillrectangle(mx - 4, pY - 4, mx + 4, pY + 15);
+        fillrectangle(mx - hudPx(4.f), pY - hudPx(4.f), mx + hudPx(4.f), pY + hudPx(15.f));
     }
 
-    outtextxy(pX, screenH - 26, _T("1 步枪   2 炮台   E 交互   空格 投弹"));
+    outtextxy(pX, screenH - hudPx(26.f), _T("1 步枪   2 炮台   E 交互   空格 投弹"));
 }
 
 void Game::drawToast()
@@ -2431,21 +2493,22 @@ void Game::drawToast()
     if (!toast.active) return;
     const int a = (int)(255.f * clampf(toast.life, 0.f, 1.f));
     settextcolor(RGB(a, a, a));
-    outtextxy((screenW - 360) / 2, (int)(screenH * 0.16f), toast.text);
+    outtextxy((screenW - hudPx(360.f)) / 2, (int)(screenH * 0.16f), toast.text);
     settextcolor(RGB(255, 255, 255));
 }
 
 void Game::drawEndScreen()
 {
     IMAGE* img = (phase == PH_WIN) ? &g_assets.win : &g_assets.fail;
-    putimagePng((screenW - img->getwidth()) / 2, (screenH - img->getheight()) / 2 - 90, img);
+    putimagePng((screenW - img->getwidth()) / 2, (screenH - img->getheight()) / 2 - hudPx(90.f), img);
 
     TCHAR buf[64];
+    const int ty = (screenH + img->getheight()) / 2;
     tsprintf(buf, 64, _T("最终得分 %d"), score);
-    outtextxy((screenW - 160) / 2, (screenH + img->getheight()) / 2 + 20, buf);
+    outtextxy((screenW - hudPx(160.f)) / 2, ty + hudPx(20.f), buf);
     tsprintf(buf, 64, _T("击杀数 %d"), kills);
-    outtextxy((screenW - 160) / 2, (screenH + img->getheight()) / 2 + 52, buf);
-    outtextxy((screenW - 280) / 2, (screenH + img->getheight()) / 2 + 92,
+    outtextxy((screenW - hudPx(160.f)) / 2, ty + hudPx(52.f), buf);
+    outtextxy((screenW - hudPx(280.f)) / 2, ty + hudPx(92.f),
               endless ? _T("按 回车 返回主菜单") : _T("按 回车 返回选关界面"));
 }
 
@@ -2466,7 +2529,7 @@ int main()
 {
     g_game.init();
 
-    initgraph(g_game.screenW, g_game.screenH);
+    initgraph(g_game.winW, g_game.winH);
     BeginBatchDraw();
     setbkmode(TRANSPARENT);
     // EasyX 关闭按钮可能直接调用 exit；正常退出和 exit 都必须释放音乐。

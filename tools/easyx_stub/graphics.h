@@ -80,6 +80,48 @@ static COLORREF g_stubFill = RGB(255, 255, 255);
 static COLORREF g_stubLine = RGB(255, 255, 255);
 static COLORREF g_stubText = RGB(255, 255, 255);
 
+// 当前工作图像：NULL 表示窗口帧缓冲（与 EasyX 的 SetWorkingImage 语义一致）
+static IMAGE* g_stubWorking = NULL;
+
+// 窗口目标的 HDC 句柄用这个地址当标记，StretchBlt 靠它找回帧缓冲
+static int g_stubWindowTag = 0;
+
+// 当前绘制目标：工作图像优先，否则是窗口帧缓冲
+static inline void stubTarget(DWORD*& buf, int& w, int& h)
+{
+    if (g_stubWorking)
+    {
+        buf = g_stubWorking->buffer();
+        w = g_stubWorking->getwidth();
+        h = g_stubWorking->getheight();
+    }
+    else
+    {
+        buf = g_stubFrame;
+        w = g_stubFbW;
+        h = g_stubFbH;
+    }
+}
+
+// HDC -> 像素缓冲。窗口目标是 &g_stubWindowTag，其余就是 IMAGE 本身。
+static inline bool stubTargetOfHdc(HDC hdc, DWORD*& buf, int& w, int& h)
+{
+    if (hdc == NULL)
+        return false;
+    if (hdc == (HDC)(void*)&g_stubWindowTag)
+    {
+        buf = g_stubFrame;
+        w = g_stubFbW;
+        h = g_stubFbH;
+        return buf != NULL;
+    }
+    IMAGE* img = (IMAGE*)(void*)hdc;
+    buf = img->buffer();
+    w = img->getwidth();
+    h = img->getheight();
+    return buf != NULL;
+}
+
 // ---- 画布 ----
 inline void initgraph(int w, int h)
 {
@@ -90,11 +132,13 @@ inline void initgraph(int w, int h)
     g_stubFbH = g_stubScreenH;
     if (g_stubFrame) free(g_stubFrame);
     g_stubFrame = (DWORD*)calloc((size_t)g_stubFbW * (size_t)g_stubFbH, sizeof(DWORD));
+    g_stubWorking = NULL;
 }
 
 inline void closegraph()
 {
     g_stubWindowOpen = false;
+    g_stubWorking = NULL;
     if (g_stubFrame) { free(g_stubFrame); g_stubFrame = NULL; }
 }
 
@@ -103,13 +147,79 @@ inline HWND GetHWnd() { return g_stubWindowOpen ? (HWND)&g_stubWindowOpen : NULL
 inline void BeginBatchDraw() {}
 inline void FlushBatchDraw() {}
 inline void EndBatchDraw() {}
-inline void cleardevice() { if (g_stubFrame) memset(g_stubFrame, 0, (size_t)g_stubFbW * g_stubFbH * sizeof(DWORD)); }
 
-inline int getwidth()  { return g_stubFbW; }
-inline int getheight() { return g_stubFbH; }
+// EasyX 的绘制函数都跟随"当前工作图像"：离屏画布要先 SetWorkingImage 才能画进去
+inline void SetWorkingImage(IMAGE* img = NULL) { g_stubWorking = img; }
+inline IMAGE* GetWorkingImage() { return g_stubWorking; }
 
-inline DWORD* GetImageBuffer()             { return g_stubFrame; }
+inline void cleardevice()
+{
+    DWORD* buf; int w, h;
+    stubTarget(buf, w, h);
+    if (buf) memset(buf, 0, (size_t)w * (size_t)h * sizeof(DWORD));
+}
+
+inline int getwidth()
+{
+    DWORD* buf; int w, h;
+    stubTarget(buf, w, h);
+    return w;
+}
+
+inline int getheight()
+{
+    DWORD* buf; int w, h;
+    stubTarget(buf, w, h);
+    return h;
+}
+
+inline DWORD* GetImageBuffer()
+{
+    DWORD* buf; int w, h;
+    stubTarget(buf, w, h);
+    return buf;
+}
 inline DWORD* GetImageBuffer(IMAGE* img)   { return img ? img->buffer() : NULL; }
+
+inline HDC GetImageHDC(IMAGE* img = NULL)
+{
+    return (HDC)(void*)(img ? (void*)img : (void*)&g_stubWindowTag);
+}
+
+inline int SetStretchBltMode(HDC, int) { return 1; }
+
+// 重新分配一张 IMAGE 的尺寸（内容会丢，与 EasyX 的 Resize 一致）
+inline void Resize(IMAGE* img, int w, int h) { if (img) img->alloc(w, h); }
+
+// 最近邻拉伸：整数倍放大像素画时保持颗粒，不被插值糊掉
+inline BOOL StretchBlt(HDC dst, int dx, int dy, int dw, int dh,
+                       HDC src, int sx, int sy, int sw, int sh, DWORD rop)
+{
+    (void)rop;
+    DWORD* db; int dW, dH;
+    DWORD* sb; int sW, sH;
+    if (!stubTargetOfHdc(dst, db, dW, dH) || !stubTargetOfHdc(src, sb, sW, sH))
+        return FALSE;
+    if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0)
+        return FALSE;
+
+    for (int y = 0; y < dh; ++y)
+    {
+        const int ty = dy + y;
+        if (ty < 0 || ty >= dH) continue;
+        const int srcY = sy + (int)((long long)y * sh / dh);
+        if (srcY < 0 || srcY >= sH) continue;
+        for (int x = 0; x < dw; ++x)
+        {
+            const int tx = dx + x;
+            if (tx < 0 || tx >= dW) continue;
+            const int srcX = sx + (int)((long long)x * sw / dw);
+            if (srcX < 0 || srcX >= sW) continue;
+            db[(size_t)ty * dW + tx] = sb[(size_t)srcY * sW + srcX];
+        }
+    }
+    return TRUE;
+}
 
 // ---- PNG 头解析 + 伪随机像素填充 ----
 static inline void stubToNarrow(const TCHAR* src, char* dst, size_t cap)
@@ -269,20 +379,28 @@ inline void loadimage(IMAGE* img, LPCTSTR path, int width = 0, int height = 0, b
 inline void putimage(int dstX, int dstY, IMAGE* src, DWORD dwRop = SRCCOPY)
 {
     (void)dwRop;
-    if (!src || !g_stubFrame) return;
+    if (!src) return;
+    DWORD* db; int dW, dH;
+    stubTarget(db, dW, dH);
+    if (!db) return;
     const int sw = src->getwidth(), sh = src->getheight();
     const DWORD* sb = src->buffer();
-    if (!sb) return;
-    for (int y = 0; y < sh; ++y)
+    if (!sb || sw <= 0 || sh <= 0) return;
+
+    // 先求可见的源矩形，只遍历这一块 —— 背景有九千多像素宽，
+    // 逐像素遍历整张图会让离线渲染慢到没法用。
+    int x0 = dstX < 0 ? 0 : dstX;
+    int y0 = dstY < 0 ? 0 : dstY;
+    int x1 = dstX + sw; if (x1 > dW) x1 = dW;
+    int y1 = dstY + sh; if (y1 > dH) y1 = dH;
+    if (x0 >= x1 || y0 >= y1) return;
+
+    for (int y = y0; y < y1; ++y)
     {
-        const int dy = dstY + y;
-        if (dy < 0 || dy >= g_stubFbH) continue;
-        for (int x = 0; x < sw; ++x)
-        {
-            const int dx = dstX + x;
-            if (dx < 0 || dx >= g_stubFbW) continue;
-            g_stubFrame[(size_t)dy * g_stubFbW + dx] = sb[(size_t)y * sw + x];
-        }
+        DWORD* drow = db + (size_t)dW * y;
+        const DWORD* srow = sb + (size_t)sw * (y - dstY);
+        for (int x = x0; x < x1; ++x)
+            drow[x] = srow[x - dstX];
     }
 }
 
@@ -295,29 +413,33 @@ inline void settextstyle(int, int, LPCTSTR) {}
 
 inline void fillrectangle(int l, int t, int r, int b)
 {
-    if (!g_stubFrame) return;
+    DWORD* db; int dW, dH;
+    stubTarget(db, dW, dH);
+    if (!db) return;
     if (l > r) { const int tmp = l; l = r; r = tmp; }
     if (t > b) { const int tmp = t; t = b; b = tmp; }
     for (int y = t; y <= b; ++y)
     {
-        if (y < 0 || y >= g_stubFbH) continue;
+        if (y < 0 || y >= dH) continue;
         for (int x = l; x <= r; ++x)
         {
-            if (x < 0 || x >= g_stubFbW) continue;
-            g_stubFrame[(size_t)y * g_stubFbW + x] = stubDrawingPixel(g_stubFill);
+            if (x < 0 || x >= dW) continue;
+            db[(size_t)y * dW + x] = stubDrawingPixel(g_stubFill);
         }
     }
 }
 
 inline void line(int x1, int y1, int x2, int y2)
 {
+    DWORD* db; int dW, dH;
+    stubTarget(db, dW, dH);
     const int dx = abs(x2 - x1), sx = x1 < x2 ? 1 : -1;
     const int dy = -abs(y2 - y1), sy = y1 < y2 ? 1 : -1;
     int error = dx + dy;
     for (;;)
     {
-        if (g_stubFrame && x1 >= 0 && x1 < g_stubFbW && y1 >= 0 && y1 < g_stubFbH)
-            g_stubFrame[(size_t)y1 * g_stubFbW + x1] = stubDrawingPixel(g_stubLine);
+        if (db && x1 >= 0 && x1 < dW && y1 >= 0 && y1 < dH)
+            db[(size_t)y1 * dW + x1] = stubDrawingPixel(g_stubLine);
         if (x1 == x2 && y1 == y2) break;
         const int twice = 2 * error;
         if (twice >= dy) { error += dy; x1 += sx; }

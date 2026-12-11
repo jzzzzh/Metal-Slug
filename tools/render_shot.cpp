@@ -68,34 +68,35 @@ int main()
     g_game.round = 0;
     g_game.resetRound(0, false);
     g_game.player.hp = Cfg::PLAYER_MAX_HP;
-    g_game.player.x = 520.f;
+    g_game.player.x = 220.f;
     g_game.cameraX = 0.f;
     g_game.enemies.clear();
 
-    g_game.spawnEnemy(EK_RIFLEMAN, 900.f);
-    g_game.spawnEnemy(EK_RIFLEMAN, 1080.f);
-    g_game.spawnEnemy(EK_KNIFE,    1260.f);
-    g_game.spawnEnemy(EK_ROCKET,   1460.f);
-    g_game.spawnEnemy(EK_THROWER,  1660.f);
-    g_game.spawnEnemy(EK_PLANE,    1500.f);
-    g_game.spawnBullet(BLK_RIFLE, 640.f, 830.f, 560.f, -80.f, 1, true);
-    g_game.spawnBullet(BLK_CANNON, 640.f, 840.f, 480.f, 20.f, 5, true);
-    g_game.spawnBullet(BLK_ENEMY_RIFLE, 1200.f, 900.f, -240.f, 0.f, 1, false);
-    g_game.spawnBullet(BLK_ENEMY_ROCKET, 1500.f, 900.f, -200.f, 0.f, 3, false);
-    g_game.spawnBullet(BLK_GRENADE, 1300.f, 800.f, 240.f, 0.f, 1, false);
-    g_game.spawnParticles(700.f, 880.f, 14, RGB(220, 60, 60), 180.f, 4.f);
-    g_game.spawnParticles(1000.f, 880.f, 10, RGB(255, 180, 80), 150.f, 4.f);
+    // 逻辑视图只有 960 宽，场景要收进这个范围内才拍得全
+    g_game.spawnEnemy(EK_RIFLEMAN, 480.f);
+    g_game.spawnEnemy(EK_RIFLEMAN, 600.f);
+    g_game.spawnEnemy(EK_KNIFE,    720.f);
+    g_game.spawnEnemy(EK_ROCKET,   820.f);
+    g_game.spawnEnemy(EK_THROWER,  900.f);
+    g_game.spawnEnemy(EK_PLANE,    700.f);
+    g_game.spawnBullet(BLK_RIFLE, 320.f, 830.f, 560.f, -80.f, 1, true);
+    g_game.spawnBullet(BLK_CANNON, 320.f, 840.f, 480.f, 20.f, 5, true);
+    g_game.spawnBullet(BLK_ENEMY_RIFLE, 700.f, 900.f, -240.f, 0.f, 1, false);
+    g_game.spawnBullet(BLK_ENEMY_ROCKET, 860.f, 900.f, -200.f, 0.f, 3, false);
+    g_game.spawnBullet(BLK_GRENADE, 640.f, 800.f, 240.f, 0.f, 1, false);
+    g_game.spawnParticles(380.f, 880.f, 14, RGB(220, 60, 60), 180.f, 4.f);
+    g_game.spawnParticles(560.f, 880.f, 10, RGB(255, 180, 80), 150.f, 4.f);
     g_game.showToast(_T("第一关"));
 
     g_stubMouseHit = true;
-    g_stubMouseX = 1200;
-    g_stubMouseY = 700;
+    g_stubMouseX = (int)(600.f - g_game.cameraX) * g_game.viewScale;
+    g_stubMouseY = (int)(g_game.groundY - g_game.viewTop) * g_game.viewScale;
     step(2);
     dump("/tmp/ms_shot_3.raw");
 
     // ---- 5. Boss 战画面 ----
     printf("渲染 Boss 战\n");
-    g_game.cameraX = g_game.levelWidth - 1920.f;
+    g_game.cameraX = g_game.levelWidth - (float)g_game.screenW;
     g_game.player.x = g_game.cameraX + 700.f;
     g_game.boss.state = BSS_IDLE;
     g_game.boss.x = g_game.levelWidth - 420.f;
@@ -111,8 +112,8 @@ int main()
     g_game.oldMan.x = g_game.boss.x - 260.f;
     g_game.oldMan.y = (float)g_game.groundY;
     g_game.showToast(_T("BOSS 出现！"));
-    g_stubMouseX = (int)(g_game.boss.x - g_game.cameraX) - 200;
-    g_stubMouseY = (int)g_game.boss.y + 60;
+    g_stubMouseX = (int)(g_game.boss.x - g_game.cameraX - 200.f) * g_game.viewScale;
+    g_stubMouseY = (int)(g_game.boss.y + 60.f - (float)g_game.viewTop) * g_game.viewScale;
     step(2);
     dump("/tmp/ms_shot_4.raw");
 
@@ -162,12 +163,12 @@ int main()
         g_game.enemies.clear();
         g_game.boss.state = BSS_ATTACK;
         g_game.boss.hp = g_game.boss.maxHp = 80;
-        g_game.boss.x = 1000.f;
+        g_game.boss.x = 520.f;
         g_game.boss.y = (float)g_game.groundY - 40.f;
         g_game.boss.faceRight = side != 0;
         g_game.boss.atkTicks = 23;
         g_game.boss.anim = 5;
-        g_game.player.x = side ? 1210.f : 790.f;
+        g_game.player.x = side ? 730.f : 310.f;
         g_game.draw();
         dump(side ? "/tmp/ms_shot_10.raw" : "/tmp/ms_shot_9.raw");
     }
@@ -176,7 +177,7 @@ int main()
     g_game.boss.state = BSS_DEAD;
     g_game.oldMan.active = true;
     g_game.oldMan.freed = true;
-    g_game.oldMan.x = 1100.f;
+    g_game.oldMan.x = 500.f;
     g_game.oldMan.y = (float)g_game.groundY;
     g_game.phase = PH_CLEAR;
     g_game.draw();
